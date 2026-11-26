@@ -4,6 +4,7 @@ const { exigir, idValido, decimalValido } = require("./validacionComercial");
 const consultaProductos = `SELECT i.*, CAST(CASE WHEN i.existencia <> 0
     OR EXISTS (SELECT 1 FROM dbo.detalleVenta d WHERE d.productoId=i.productoId)
     OR EXISTS (SELECT 1 FROM dbo.compras c WHERE c.productoId=i.productoId)
+    OR EXISTS (SELECT 1 FROM dbo.ajustesInventario a WHERE a.productoId=i.productoId)
     OR EXISTS (SELECT 1 FROM dbo.produccion p WHERE p.materiaPrimaId=i.productoId OR p.productoId=i.productoId)
     THEN 0 ELSE 1 END AS bit) AS permiteCambiarUnidadTipo
     FROM dbo.inventario i`;
@@ -82,49 +83,77 @@ async function guardarProducto(datos, productoId = null) {
     return { ...resultado.recordset[0], productoId: Number(resultado.recordset[0].productoId) };
 }
 
-async function agregarExistencia(productoId, cantidad) {
-    exigir(idValido(productoId), "Producto no válido.");
-    exigir(decimalValido(cantidad, 3) && cantidad > 0,
-        "La cantidad a agregar debe ser un número positivo de hasta 3 decimales.");
+async function listarAjustes(productoId = null, pagina = 1) {
+    exigir(productoId === null || idValido(productoId), "Producto no valido.");
+    exigir(idValido(pagina), "Pagina no valida.");
     const pool = await getConnection();
-    const resultado = await pool.request()
-        .input("productoId", sql.Int, productoId)
-        .input("cantidad", sql.Decimal(12, 3), cantidad)
-        .query(`
-            UPDATE dbo.inventario
-            SET existencia = existencia + @cantidad
-            OUTPUT INSERTED.*
-            WHERE productoId = @productoId
-        `);
-    exigir(resultado.recordset.length, "Producto no encontrado.", 404);
-    return { ...resultado.recordset[0], productoId: Number(resultado.recordset[0].productoId) };
+    const resultado = await pool.request().input("productoId", sql.Int, productoId)
+        .input("offset", sql.BigInt, (pagina - 1) * 50).query(`
+            SELECT ajusteId, CONVERT(varchar(19), fecha, 126) AS fecha,
+                productoId, userId, productoNombre, usuarioNombre, unidad,
+                cantidad, existenciaAnterior, existenciaNueva, motivo
+            FROM dbo.ajustesInventario WHERE (@productoId IS NULL OR productoId=@productoId)
+            ORDER BY ajusteId DESC OFFSET @offset ROWS FETCH NEXT 51 ROWS ONLY`);
+    return { ajustes: resultado.recordset.slice(0, 50), pagina, hayMas: resultado.recordset.length > 50 };
+}
+
+async function agregarExistencia(productoId, cantidad, userId, motivo) {
+    exigir(idValido(productoId), "Producto no valido.");
+    exigir(decimalValido(cantidad, 3) && cantidad > 0, "La cantidad debe ser positiva y tener hasta 3 decimales.");
+    exigir(idValido(userId), "Usuario no valido.");
+    exigir(typeof motivo === "string" && motivo.trim().length > 0 && motivo.trim().length <= 255,
+        "Escribe el motivo del ajuste (hasta 255 caracteres).");
+    const tx = new sql.Transaction(await getConnection());
+    await tx.begin();
+    try {
+        const resultado = await tx.request().input("productoId", sql.Int, productoId)
+            .input("cantidad", sql.Decimal(12, 3), cantidad).query(`
+                UPDATE dbo.inventario SET existencia = existencia + @cantidad
+                OUTPUT INSERTED.*, DELETED.existencia AS existenciaAnterior
+                WHERE productoId=@productoId`);
+        exigir(resultado.recordset.length, "Producto no encontrado.", 404);
+        const producto = resultado.recordset[0];
+        await tx.request().input("productoId", sql.Int, productoId).input("userId", sql.Int, userId)
+            .input("nombre", sql.NVarChar(100), producto.nombre).input("unidad", sql.NVarChar(20), producto.unidad)
+            .input("cantidad", sql.Decimal(12,3), cantidad)
+            .input("anterior", sql.Decimal(12,3), producto.existenciaAnterior)
+            .input("nueva", sql.Decimal(12,3), producto.existencia)
+            .input("motivo", sql.NVarChar(255), motivo.trim()).query(`
+                INSERT dbo.ajustesInventario (productoId,userId,productoNombre,usuarioNombre,unidad,cantidad,existenciaAnterior,existenciaNueva,motivo)
+                SELECT @productoId,@userId,@nombre,userName,@unidad,@cantidad,@anterior,@nueva,@motivo
+                FROM dbo.users WHERE userId=@userId;
+                IF @@ROWCOUNT <> 1 THROW 50001, 'Usuario no encontrado para el ajuste.', 1;`);
+        await tx.commit();
+        return { ...producto, productoId: Number(producto.productoId) };
+    } catch (error) {
+        await tx.rollback().catch(() => {});
+        throw error;
+    }
 }
 
 async function eliminarProducto(productoId) {
     exigir(idValido(productoId), "Producto no válido.");
     const pool = await getConnection();
-    const movimientos = await pool.request().input("productoId", sql.Int, productoId).query(`
-        SELECT CASE WHEN
-            EXISTS (SELECT 1 FROM dbo.detalleVenta WHERE productoId = @productoId)
-            OR EXISTS (SELECT 1 FROM dbo.compras WHERE productoId = @productoId)
-            OR EXISTS (SELECT 1 FROM dbo.produccion WHERE materiaPrimaId = @productoId OR productoId = @productoId)
-        THEN 1 ELSE 0 END AS tieneMovimientos
-    `);
-    exigir(!movimientos.recordset[0].tieneMovimientos,
-        "Este producto tiene ventas, compras o producción registradas y no se puede eliminar. Para retirarlo de la venta, entra en Editar, desmarca Activo y guarda.", 409);
-    let resultado;
     try {
-        resultado = await pool.request().input("productoId", sql.Int, productoId)
-            .query("DELETE FROM dbo.inventario OUTPUT DELETED.productoId WHERE productoId = @productoId");
+        const eliminado = await pool.request().input("productoId", sql.Int, productoId).query(`
+            DELETE FROM dbo.inventario OUTPUT DELETED.productoId
+            WHERE productoId = @productoId
+                AND NOT EXISTS (SELECT 1 FROM dbo.detalleVenta WHERE productoId = @productoId)
+                AND NOT EXISTS (SELECT 1 FROM dbo.compras WHERE productoId = @productoId)
+                AND NOT EXISTS (SELECT 1 FROM dbo.ajustesInventario WHERE productoId = @productoId)
+                AND NOT EXISTS (SELECT 1 FROM dbo.produccion WHERE materiaPrimaId = @productoId OR productoId = @productoId)
+        `);
+        if (eliminado.recordset.length) return { productoId, mensaje: "Producto eliminado." };
     } catch (error) {
         const errores = [error, ...(error.precedingErrors || [])];
-        if (errores.some(e => e.number === 547 || e.originalError?.info?.number === 547 || e.originalError?.code === 547)) {
-            exigir(false, "Este producto tiene movimientos registrados y no se puede eliminar. Puedes desactivarlo desde Editar.", 409);
-        }
-        throw error;
+        const tieneReferencias = errores.some(e =>
+            e.number === 547 || e.originalError?.info?.number === 547 || e.originalError?.code === 547);
+        if (!tieneReferencias) throw error;
     }
-    exigir(resultado.recordset.length, "Producto no encontrado.", 404);
-    return { productoId, mensaje: "Producto eliminado." };
+    const desactivado = await pool.request().input("productoId", sql.Int, productoId)
+        .query("UPDATE dbo.inventario SET isActive = 0 OUTPUT INSERTED.productoId WHERE productoId = @productoId");
+    exigir(desactivado.recordset.length, "Producto no encontrado.", 404);
+    return { productoId, mensaje: "Producto desactivado. Se conservó su historial." };
 }
 
 module.exports = {
@@ -132,5 +161,5 @@ module.exports = {
     listarInventario, obtenerProducto,
     crearProducto: datos => guardarProducto(datos),
     editarProducto: (id, datos) => guardarProducto(datos, id),
-    agregarExistencia
+    agregarExistencia, listarAjustes
 };

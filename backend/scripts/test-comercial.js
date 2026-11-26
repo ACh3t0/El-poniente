@@ -52,41 +52,46 @@ function preparar() {
     return { estado, ...contexto.module.exports };
 }
 
-function prepararInventario(productoEncontrado = true) {
-    const estado = { cantidad: null, productoId: null, consultas: 0 };
+function prepararInventario(productoEncontrado = true, fallaBitacora = false) {
+    const estado = { cantidad: null, productoId: null, consultas: 0, stock: 4.75, ajustes: [], commits: 0, rollbacks: 0 };
+    class Transaction {
+        async begin() { this.anterior = structuredClone(estado); }
+        async commit() { estado.commits++; }
+        async rollback() { Object.assign(estado, this.anterior); estado.rollbacks++; }
+        request() {
+            const valores = {};
+            return {
+                input(nombre, tipo, valor) { valores[nombre] = valor; return this; },
+                async query(texto) {
+                    estado.consultas++;
+                    if (texto.includes('UPDATE dbo.inventario')) {
+                        assert.match(texto, /SET existencia = existencia \+ @cantidad/);
+                        assert.match(texto, /DELETED.existencia AS existenciaAnterior/);
+                        estado.cantidad = valores.cantidad; estado.productoId = valores.productoId;
+                        if (!productoEncontrado) return { recordset: [] };
+                        const anterior = estado.stock; estado.stock += valores.cantidad;
+                        return { recordset: [{ productoId: valores.productoId, nombre: 'Carbon', unidad: 'kg', existencia: estado.stock, existenciaAnterior: anterior }] };
+                    }
+                    assert.match(texto, /INSERT dbo.ajustesInventario/);
+                    if (fallaBitacora) throw new Error('Fallo al guardar bitacora');
+                    estado.ajustes.push(valores);
+                    return {};
+                }
+            };
+        }
+    }
     const contexto = {
         module: { exports: {} }, console,
         require(nombre) {
-            if (nombre === "./validacionComercial") return validacion;
-            if (nombre === "./databaseLogin.service") return {
-                getConnection: async () => ({
-                    request() {
-                        const valores = {};
-                        return {
-                            input(nombre, tipo, valor) {
-                                valores[nombre] = valor;
-                                return this;
-                            },
-                            async query(texto) {
-                                estado.consultas++;
-                                estado.cantidad = valores.cantidad;
-                                estado.productoId = valores.productoId;
-                                assert.match(texto, /SET existencia = existencia \+ @cantidad/);
-                                return {
-                                    recordset: productoEncontrado
-                                        ? [{ productoId: valores.productoId, existencia: 8 }]
-                                        : []
-                                };
-                            }
-                        };
-                    }
-                }),
-                sql: { Int: "int", Decimal: () => "decimal" }
+            if (nombre === './validacionComercial') return validacion;
+            if (nombre === './databaseLogin.service') return {
+                getConnection: async () => ({}),
+                sql: { Transaction, Int: 'int', Decimal: () => 'decimal', NVarChar: () => 'text' }
             };
-            throw new Error(`Módulo inesperado: ${nombre}`);
+            throw new Error(nombre);
         }
     };
-    vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../servicios/inventario.service.js"), "utf8"), contexto);
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../servicios/inventario.service.js'), 'utf8'), contexto);
     return { estado, ...contexto.module.exports };
 }
 
@@ -173,21 +178,21 @@ test("rechaza ventas vacías, duplicados y cantidades inválidas antes de guarda
 
 test("agrega existencias de forma acumulativa y valida cantidad e ID", async () => {
     const servicio = prepararInventario();
-    const actualizado = await servicio.agregarExistencia(4, 3.25);
+    const actualizado = await servicio.agregarExistencia(4, 3.25, 7, "  Conteo fisico  ");
     assert.equal(servicio.estado.productoId, 4);
     assert.equal(servicio.estado.cantidad, 3.25);
     assert.equal(actualizado.existencia, 8);
 
     for (const [id, cantidad] of [[0, 1], [1, 0], [1, -1], [1, 1.0001], [1, "2"]]) {
         const invalido = prepararInventario();
-        await assert.rejects(invalido.agregarExistencia(id, cantidad), error => error.status === 400);
+        await assert.rejects(invalido.agregarExistencia(id, cantidad, 7, "Conteo fisico"), error => error.status === 400);
         assert.equal(invalido.estado.consultas, 0);
     }
 });
 
 test("indica cuando se intenta agregar existencia a un producto inexistente", async () => {
     const servicio = prepararInventario(false);
-    await assert.rejects(servicio.agregarExistencia(4, 1), error => error.status === 404);
+    await assert.rejects(servicio.agregarExistencia(4, 1, 7, "Conteo fisico"), error => error.status === 404);
 });
 
 test("lista pedidos del estado solicitado agrupando los productos de cada venta", async () => {
@@ -230,4 +235,27 @@ test("completa únicamente pedidos activos y valida su identificador", async () 
     const invalido = prepararPedidos();
     await assert.rejects(invalido.completarPedido(0), error => error.status === 400);
     assert.equal(invalido.estado.consultas, 0);
+});
+
+test("el ajuste conserva actor motivo y saldos en una transaccion", async () => {
+    const s = prepararInventario();
+    await s.agregarExistencia(4, 3.25, 7, '  Conteo fisico  ');
+    const a = s.estado.ajustes[0];
+    assert.equal(a.userId, 7); assert.equal(a.motivo, 'Conteo fisico');
+    assert.equal(a.anterior, 4.75); assert.equal(a.nueva, 8);
+    assert.equal(a.nombre, 'Carbon'); assert.equal(a.unidad, 'kg');
+    assert.equal(s.estado.commits, 1);
+});
+test("un fallo en la bitacora revierte el stock", async () => {
+    const s = prepararInventario(true, true);
+    await assert.rejects(s.agregarExistencia(4, 1, 7, 'Conteo'), /Fallo al guardar/);
+    assert.equal(s.estado.stock, 4.75); assert.equal(s.estado.ajustes.length, 0);
+    assert.equal(s.estado.commits, 0); assert.equal(s.estado.rollbacks, 1);
+});
+test("rechaza motivo vacio largo y usuario invalido antes de tocar SQL", async () => {
+    for (const [userId, motivo] of [[0, 'Conteo'], [7, undefined], [7, '   '], [7, 'x'.repeat(256)]]) {
+        const s = prepararInventario();
+        await assert.rejects(s.agregarExistencia(4, 1, userId, motivo), e => e.status === 400);
+        assert.equal(s.estado.consultas, 0);
+    }
 });

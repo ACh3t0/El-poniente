@@ -5,6 +5,7 @@
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
+    "migrate:bitacora": "node scripts/migrar-bitacora.js",
     "test": "echo \"Error: no test specified\" && exit 1",
     "test:roles": "node scripts/test-roles.js",
     "migrate:roles": "node scripts/migrar-roles.js"

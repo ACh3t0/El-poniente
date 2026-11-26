@@ -19,6 +19,7 @@ router.get('/inventario',responder(async req=>{
     const datos=await inventario.listarInventario();
     return req.session.user.accountType===EMPLEADO ? datos.filter(p=>p.isActive && p.tipo==='Terminado') : datos;
 }));
+router.get('/inventario/bitacora',admin,responder(req=>inventario.listarAjustes(req.query.productoId === undefined ? null : Number(req.query.productoId), req.query.pagina === undefined ? 1 : Number(req.query.pagina))));
 router.get('/inventario/:id',responder(async req=>{
     const producto=await inventario.obtenerProducto(Number(req.params.id));
     if(req.session.user.accountType===EMPLEADO && (!producto.isActive || producto.tipo!=='Terminado'))
@@ -28,7 +29,7 @@ router.get('/inventario/:id',responder(async req=>{
 router.post('/inventario',admin,responder(req=>inventario.crearProducto(req.body),201));
 router.put('/inventario/:id',admin,responder(req=>inventario.editarProducto(Number(req.params.id),req.body)));
 router.delete('/inventario/:id',admin,responder(req=>inventario.eliminarProducto(Number(req.params.id))));
-router.patch('/inventario/:id/existencia',admin,responder(req=>inventario.agregarExistencia(Number(req.params.id),req.body?.cantidad)));
+router.patch('/inventario/:id/existencia',admin,responder(req=>inventario.agregarExistencia(Number(req.params.id),req.body?.cantidad,req.session.user.userId,req.body?.motivo)));
 router.get('/pedidos',venta,responder(req=>ventas.listarPedidos(req.query.estado,propietario(req))));
 router.patch('/pedidos/:id/completar',venta,responder(req=>ventas.completarPedido(Number(req.params.id),propietario(req))));
 router.get('/ventas',venta,responder(req=>ventas.listarVentas(propietario(req))));

@@ -14,7 +14,7 @@ function preparar(actual) {
             async query(sql) {
                 if (sql.includes('SELECT i.*')) {
                     assert.match(sql, /UPDLOCK, HOLDLOCK/);
-                    for (const table of ['detalleVenta', 'compras', 'produccion']) assert.ok(sql.includes('dbo.' + table));
+                    for (const table of ['detalleVenta', 'compras', 'produccion', 'ajustesInventario']) assert.ok(sql.includes('dbo.' + table));
                     assert.ok(sql.includes('i.existencia <> 0'));
                     return { recordset: estado.actual ? [{ ...estado.actual }] : [] };
                 }
