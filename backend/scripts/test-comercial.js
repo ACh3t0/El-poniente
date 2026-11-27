@@ -4,6 +4,7 @@ const vm = require("node:vm");
 const fs = require("node:fs");
 const path = require("node:path");
 const validacion = require("../servicios/validacionComercial");
+const horaRegistro = require("../servicios/horaRegistro");
 
 // Doble de SQL para verificar la lógica sin modificar la base de datos del usuario.
 function preparar() {
@@ -41,6 +42,7 @@ function preparar() {
         module: { exports: {} }, console,
         require(nombre) {
             if (nombre === "./validacionComercial") return validacion;
+            if (nombre === "./horaRegistro") return horaRegistro;
             if (nombre === "./databaseLogin.service") return {
                 getConnection: async () => ({}),
                 sql: { Transaction, Int: "int", NVarChar: () => "text", Decimal: () => "decimal" }
@@ -101,6 +103,7 @@ function prepararPedidos(filas = [], pedidoActivo = true) {
         module: { exports: {} }, console,
         require(nombre) {
             if (nombre === "./validacionComercial") return validacion;
+            if (nombre === "./horaRegistro") return horaRegistro;
             if (nombre === "./databaseLogin.service") return {
                 getConnection: async () => ({
                     request() {

@@ -1,5 +1,6 @@
 ﻿const { sql, getConnection } = require('./databaseLogin.service');
 const { exigir, idValido, decimalValido } = require('./validacionComercial');
+const { horaRegistroSql } = require('./horaRegistro');
 async function transaccion(operacion) {
     const tx = new sql.Transaction(await getConnection());
     await tx.begin();
@@ -8,7 +9,8 @@ async function transaccion(operacion) {
 }
 async function listarCompras() {
     const pool = await getConnection();
-    return (await pool.request().query(`SELECT c.*, i.nombre, i.unidad, u.userName FROM dbo.compras c
+    return (await pool.request().query(`SELECT c.compraId, CONVERT(varchar(27), c.fecha, 126) AS fecha,
+        c.userId, c.productoId, c.proveedor, c.cantidad, c.costoTotal, i.nombre, i.unidad, u.userName FROM dbo.compras c
         JOIN dbo.inventario i ON i.productoId=c.productoId JOIN dbo.users u ON u.userId=c.userId ORDER BY c.compraId DESC`)).recordset;
 }
 async function registrarCompra(userId, datos) {
@@ -23,13 +25,15 @@ async function registrarCompra(userId, datos) {
         exigir(stock.recordset.length, 'Materia prima no disponible.', 409);
         return (await tx.request().input('id', sql.Int, productoId).input('userId', sql.Int, userId)
             .input('proveedor', sql.NVarChar(150), proveedor.trim()).input('cantidad', sql.Decimal(12,3), cantidad)
-            .input('costo', sql.Decimal(12,2), costoTotal).query(`INSERT dbo.compras(userId,productoId,proveedor,cantidad,costoTotal)
-                OUTPUT INSERTED.* VALUES (@userId,@id,@proveedor,@cantidad,@costo)`)).recordset[0];
+            .input('costo', sql.Decimal(12,2), costoTotal).query(`INSERT dbo.compras(userId,productoId,proveedor,cantidad,costoTotal,fecha)
+                OUTPUT INSERTED.* VALUES (@userId,@id,@proveedor,@cantidad,@costo,${horaRegistroSql})`)).recordset[0];
     });
 }
 async function listarProduccion() {
     const pool = await getConnection();
-    return (await pool.request().query(`SELECT p.*, m.nombre AS materiaPrima, m.unidad AS unidadMateria,
+    return (await pool.request().query(`SELECT p.produccionId, CONVERT(varchar(27), p.fecha, 126) AS fecha,
+        p.userId, p.materiaPrimaId, p.productoId, p.cantidadUtilizada, p.cantidadObtenida, p.merma, p.observaciones,
+        m.nombre AS materiaPrima, m.unidad AS unidadMateria,
         i.nombre AS producto, i.unidad AS unidadProducto, u.userName FROM dbo.produccion p
         JOIN dbo.inventario m ON m.productoId=p.materiaPrimaId JOIN dbo.inventario i ON i.productoId=p.productoId
         JOIN dbo.users u ON u.userId=p.userId ORDER BY p.produccionId DESC`)).recordset;
@@ -57,8 +61,8 @@ async function registrarProduccion(userId, datos) {
         return (await tx.request().input('materia',sql.Int,materiaPrimaId).input('producto',sql.Int,productoId)
             .input('userId',sql.Int,userId).input('usada',sql.Decimal(12,3),cantidadUtilizada)
             .input('obtenida',sql.Decimal(12,3),cantidadObtenida).input('merma',sql.Decimal(12,3),merma)
-            .input('notas',sql.NVarChar(255),observaciones).query(`INSERT dbo.produccion(userId,materiaPrimaId,productoId,cantidadUtilizada,cantidadObtenida,merma,observaciones)
-                OUTPUT INSERTED.* VALUES (@userId,@materia,@producto,@usada,@obtenida,@merma,@notas)`)).recordset[0];
+            .input('notas',sql.NVarChar(255),observaciones).query(`INSERT dbo.produccion(userId,materiaPrimaId,productoId,cantidadUtilizada,cantidadObtenida,merma,observaciones,fecha)
+                OUTPUT INSERTED.* VALUES (@userId,@materia,@producto,@usada,@obtenida,@merma,@notas,${horaRegistroSql})`)).recordset[0];
     });
 }
 module.exports = { listarCompras, registrarCompra, listarProduccion, registrarProduccion };

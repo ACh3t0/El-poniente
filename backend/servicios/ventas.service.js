@@ -1,7 +1,8 @@
 const { sql, getConnection } = require("./databaseLogin.service");
 const { exigir, idValido, decimalValido } = require("./validacionComercial");
 
-const resumen = `SELECT v.ventaId, v.fecha, v.userId, u.userName, v.metodoPago, v.estadoPedido,
+const { horaRegistroSql } = require('./horaRegistro');
+const resumen = `SELECT v.ventaId, CONVERT(varchar(19), v.fecha, 126) AS fecha, v.userId, u.userName, v.metodoPago, v.estadoPedido,
     COALESCE((SELECT SUM(d.subtotal) FROM dbo.detalleVenta d WHERE d.ventaId=v.ventaId), 0) AS total
     FROM dbo.ventas v INNER JOIN dbo.users u ON u.userId=v.userId`;
 
@@ -114,7 +115,7 @@ async function registrarVenta(userId, datos) {
         const cabecera = await transaccion.request()
             .input("userId", sql.Int, userId).input("metodoPago", sql.NVarChar(20), metodoPago)
             .query(`INSERT INTO dbo.ventas (userId, metodoPago, estadoPedido, fecha)
-                OUTPUT INSERTED.ventaId VALUES (@userId, @metodoPago, N'Activo', SYSDATETIME())`);
+                OUTPUT INSERTED.ventaId VALUES (@userId, @metodoPago, N'Activo', ${horaRegistroSql})`);
         const ventaId = cabecera.recordset[0].ventaId;
         // Orden estable de bloqueos para ventas simultáneas con varios productos.
         for (const { productoId, cantidad } of [...detalles].sort((a, b) => a.productoId - b.productoId)) {

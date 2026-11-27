@@ -10,7 +10,7 @@ function responder(operacion, status=200) {
             res.status(conocido?error.status:500).json({mensaje:conocido?error.message:'No se pudo completar la operación.'}); }
     };
 }
-const admin = requireRole(ADMIN), venta = requireRole(ADMIN,EMPLEADO), producir = requireRole(ADMIN,PRODUCCION);
+const admin = requireRole(ADMIN), venta = requireRole(ADMIN,EMPLEADO,PRODUCCION), producir = requireRole(ADMIN,PRODUCCION);
 const propietario = req => req.session.user.accountType===ADMIN ? null : req.session.user.userId;
 router.use(requireLogin);
 router.delete('/usuarios/:id',admin,responder(req=>require('../servicios/usuarios.service').deleteUser(Number(req.params.id),req.session.user.userId)));

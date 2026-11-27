@@ -3,7 +3,7 @@ const ADMIN = 2;
 const PRODUCCION = 3;
 const PAGINAS = {
     [EMPLEADO]: ['ventas', 'historial'],
-    [PRODUCCION]: ['produccion', 'inventario'],
+    [PRODUCCION]: ['produccion', 'inventario', 'ventas', 'historial'],
     [ADMIN]: ['main', 'inventario', 'usuarios', 'ventas', 'historial', 'reportes', 'produccion', 'compras', 'productos']
 };
 function destinoRol(rol) {
